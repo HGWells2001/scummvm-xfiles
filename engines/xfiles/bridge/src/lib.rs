@@ -27,6 +27,9 @@ const ARREST_MOVIE: u32 = 0x4cc8;
 const DISMISSAL_MOVIE: u32 = 0x4cc6;
 const GUNSHOT_SOUND: u32 = 0x87b7;
 const ARREST_HOTSPOT: u32 = 600;
+const BATHROOM_MIRROR_VIEW: u32 = 0xfa4;
+const BATHROOM_MIRROR_MOVIE: u32 = 0x108d;
+const SUICIDE_HOTSPOT: u32 = 100;
 const WAREHOUSE_WIDE: u32 = 0x5bbe;
 const WAREHOUSE_BINOCULARS: u32 = 0x11432;
 const BINOCULAR_BACKGROUNDS: [u32; 4] = [0x1ec6, 0x11436, 0x11438, 0x118ea];
@@ -469,6 +472,15 @@ pub unsafe extern "C" fn xfs_pointer(b: *mut Bridge, kind: u32, x: i32, y: i32) 
                         && !s.r.frozen && !s.r.rewind_box && s.alt.msgbox.is_none()
                     {
                         let movie = s.r.video_playing().or(s.r.background);
+                        // willmirror.mov has no .HOT data. Use the existing ending
+                        // reaction for a shot inside the visible mirror.
+                        if s.r.w.view == Some(BATHROOM_MIRROR_VIEW)
+                            && s.preview.is_none() && movie == Some(BATHROOM_MIRROR_MOVIE)
+                            && (199..425).contains(&x)
+                        {
+                            s.r.click(xf::world::moviehot::MOVIE_HOT_TAG | SUICIDE_HOTSPOT);
+                            return Ok(());
+                        }
                         if let Some(clip) = movie.and_then(|asset| s.clip(asset))
                             .filter(|clip| !clip.is_still() && matches!(clip.ext().as_str(), "xmv" | "mov"))
                         {
@@ -1165,6 +1177,44 @@ mod tests {
             let s = bridge.session.as_ref().unwrap();
             assert!(s.r.menu_open && !s.r.game_running);
             assert!(s.preview.is_none());
+        });
+    }
+
+    #[test]
+    fn shooting_bathroom_reflection_shows_original_farewell_note() {
+        with_game(|bridge| {
+            let gam = unsafe { &*bridge.base };
+            let mut state = xf::save::SaveState::from_gam(gam);
+            state.start = [0xeef, 0xef1, 0xfa3, 0xfa4];
+            let (bytes, _) = xf::save::build(gam, &state).unwrap();
+            unsafe { assert_eq!(xfs_import_save(bridge, bytes.as_ptr(), bytes.len()), 0); }
+            for _ in 0..40 {
+                bridge.step(250).unwrap();
+            }
+            let s = bridge.session.as_mut().unwrap();
+            assert_eq!(s.r.w.view, Some(BATHROOM_MIRROR_VIEW));
+            assert_eq!(s.r.background, Some(BATHROOM_MIRROR_MOVIE));
+            s.r.w.dev.held = Some(7);
+            unsafe {
+                assert_eq!(xfs_pointer(bridge, 0, 320, 190), 0);
+                assert_eq!(xfs_pointer(bridge, 1, 320, 190), 0);
+                assert_eq!(xfs_pointer(bridge, 2, 320, 190), 0);
+            }
+            bridge.step(16).unwrap();
+            let s = bridge.session.as_ref().unwrap();
+            assert!(s.r.frozen, "shooting the reflection should end the game");
+            let (note, _) = s.r.w.layouts().iter().find(|(id, _)| {
+                s.r.w.h.exe.suicide_note_layouts.contains(id)
+            }).unwrap();
+            let owner = if *note == 0xf57f { 0xf584 } else { 0xf58e };
+            let [left, top, right, bottom] = s.r.clickables().into_iter()
+                .find(|item| item.owner == owner).unwrap().rect.map(i32::from);
+            unsafe {
+                assert_eq!(xfs_pointer(bridge, 1, (left + right) / 2, (top + bottom) / 2), 0);
+            }
+            bridge.step(16).unwrap();
+            let s = bridge.session.as_ref().unwrap();
+            assert!(s.r.menu_open && !s.r.game_running);
         });
     }
 
