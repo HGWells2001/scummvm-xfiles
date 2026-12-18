@@ -26,7 +26,9 @@ jobs:
           pacman --noconfirm --needed -S git make mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2 mingw-w64-x86_64-freetype mingw-w64-x86_64-pkgconf
       - name: Import and build the engine
         run: |
-          git clone --depth 1 --branch v2026.4.0 https://github.com/scummvm/scummvm.git upstream
+          curl --fail --location --retry 2 --connect-timeout 8 --max-time 55 -o scummvm.tar.gz https://codeload.github.com/scummvm/scummvm/tar.gz/refs/tags/v2026.4.0
+          mkdir upstream
+          tar -xf scummvm.tar.gz --strip-components=1 -C upstream
           cp -R engines/xfiles upstream/engines/
           mkdir obj
           cd obj
