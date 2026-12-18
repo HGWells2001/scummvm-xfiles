@@ -1,0 +1,37 @@
+name: Test X-Files engine import
+on: push
+permissions:
+  contents: read
+jobs:
+  autobuild:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0-x86_64-pc-windows-gnu
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+      - name: Update MSYS2
+        run: |
+          sed -i 's@https://mirror\.msys2\.org/@https://repo.msys2.org/@g' /etc/pacman.d/mirrorlist.*
+          pacman --noconfirm -Syu
+      - name: Install build dependencies
+        run: |
+          pacman --noconfirm -Su
+          pacman --noconfirm --needed -S git make mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2 mingw-w64-x86_64-freetype mingw-w64-x86_64-pkgconf
+      - name: Import and build the engine
+        run: |
+          git clone --depth 1 --branch v2026.4.0 https://github.com/scummvm/scummvm.git upstream
+          cp -R engines/xfiles upstream/engines/
+          mkdir obj
+          cd obj
+          ../upstream/configure --disable-all-engines --enable-engine=xfiles --disable-debug --enable-release-mode --disable-tts --opengl-mode=none
+          make -j4
+          test -s engines/xfiles/rust-target/x86_64-pc-windows-gnu/release/libxfiles_shiloh.a
+          strings scummvm.exe > file-strings.txt
+          grep -F 'XFILES startup:' file-strings.txt
