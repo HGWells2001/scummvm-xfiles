@@ -6,8 +6,7 @@ The NeoAccess structure reader was adapted from the documented layout in
 size, pointer, tree-cycle and class-count validation. Shiloh's full runtime has
 not been ported into the C++ research reader. The optional `bridge/` backend
 statically links the pinned Shiloh library with its SDL frontend disabled. Its
-additional required notices are in `bridge/SHILOH-NOTICES.txt` and are shipped
-with runtime builds. The asset descriptor format additionally references
+additional required notices are in `bridge/SHILOH-NOTICES.txt` for the runtime. The asset descriptor format additionally references
 `port/src/media/asset.rs`; the four intro AssetRef IDs and their order reference
 `port/src/front/intro.rs`, at the same pinned revision. The frontend is new C++
 code using ScummVM's video/audio APIs. Shiloh's MIT notice is reproduced below.
@@ -15,14 +14,12 @@ code using ScummVM's video/audio APIs. Shiloh's MIT notice is reproduced below.
 VCAction, condition and procedure layouts additionally reference
 `port/src/world/action.rs` at the same pinned revision.
 
-The Windows GUI package also includes a minimal FFmpeg 8.0 executable for local
-QDMC-to-PCM preparation, built from commit
-140fd653aed8cad774f991ba083e2d01e86420c7 of https://github.com/FFmpeg/FFmpeg.
-It is built without GPL/nonfree options, with the MOV demuxer, QDMC decoder,
-PCM encoder and required audio conversion filters. Its LGPL 2.1 license and
-source/build reference are shipped beside xfiles-audio-decoder.exe; the exact
-rebuild command is tools/build_audio_decoder.sh in this repository. No game
-files or prepared audio are included in that executable or distributed here.
+The runtime uses FFmpeg for local QDMC-to-PCM preparation. The optional
+minimal decoder recipe in `tools/build_audio_decoder.sh` builds FFmpeg 8.0
+from commit `140fd653aed8cad774f991ba083e2d01e86420c7` of
+[FFmpeg](https://github.com/FFmpeg/FFmpeg). That recipe uses the MOV demuxer,
+QDMC decoder, PCM encoder and audio conversion filters. It places the
+LGPL 2.1 text and build attribution alongside the generated decoder.
 
 Shiloh notice:
 

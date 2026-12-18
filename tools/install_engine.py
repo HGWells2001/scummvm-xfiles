@@ -27,7 +27,7 @@ def main():
             return
         parser.error("Existing engine differs; use a fresh ScummVM checkout")
     shutil.copytree(source, destination)
-    print("Installed experimental database reader. The game is not playable yet.")
+    print("Installed the experimental X-Files engine sources.")
 
 if __name__ == "__main__":
     main()
