@@ -83,7 +83,6 @@ fn decoder()->Result<PathBuf,String>{
     let bundled=executable.parent().ok_or("Executable directory unavailable")?.join(name);
     if bundled.is_file(){return Ok(bundled);}
     if let Some(path)=std::env::var_os("XF_FFMPEG").filter(|p|!p.is_empty()){return Ok(path.into());}
-    // For source/developer builds only. The Windows distribution includes its decoder.
     Ok(PathBuf::from("ffmpeg"))
 }
 
@@ -120,7 +119,8 @@ pub fn audio_cache(data:&Path,saves:&Path,original:&Path)->Result<(),String>{
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         }
         let output=command.output();let _=std::fs::remove_file(&input);
-        let output=output.map_err(|e|format!("Decoder audio non disponibile ({e}). Estrai il pacchetto Windows completo, incluso xfiles-audio-decoder.exe."))?;
+        let output=output.map_err(|e|format!("Decoder QDMC non disponibile ({e}). Metti {name} accanto a ScummVM, installa FFmpeg nel PATH oppure imposta XF_FFMPEG.",
+            name=if cfg!(windows){"xfiles-audio-decoder.exe"}else{"xfiles-audio-decoder"}))?;
         if !output.status.success() || output.stdout.is_empty() || output.stdout.len()%2!=0{
             return Err(format!("Decodifica audio fallita per {}: {}",file.display(),String::from_utf8_lossy(&output.stderr)));
         }

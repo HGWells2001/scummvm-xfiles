@@ -1,6 +1,7 @@
 /upstream/
-/bridge/target/
-/bridge/RUNTIME-DEPENDENCIES.txt
+/engines/xfiles/bridge/target/
+/engines/xfiles/bridge/RUNTIME-DEPENDENCIES.txt
+/engines/xfiles/rust-target/
 /ffmpeg-source/
 /decoder-package/
 __pycache__/

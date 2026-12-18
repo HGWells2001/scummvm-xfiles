@@ -7,6 +7,13 @@ import subprocess
 
 PIN = "55c2973c1df5e8790b4248ae36a6b1b37842ce12"
 
+def engine_files(directory):
+    return {
+        p.relative_to(directory): p.read_bytes()
+        for p in directory.rglob("*")
+        if p.is_file() and p.relative_to(directory).parts[:2] != ("bridge", "target")
+    }
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("scummvm", type=pathlib.Path)
@@ -20,14 +27,12 @@ def main():
     source = pathlib.Path(__file__).resolve().parents[1] / "engines" / "xfiles"
     destination = root / "engines" / "xfiles"
     if destination.exists():
-        expected = {p.name: p.read_bytes() for p in source.iterdir() if p.is_file()}
-        actual = {p.name: p.read_bytes() for p in destination.iterdir() if p.is_file()}
-        if expected == actual:
+        if engine_files(source) == engine_files(destination):
             print("Matching engine already installed")
             return
         parser.error("Existing engine differs; use a fresh ScummVM checkout")
-    shutil.copytree(source, destination)
-    print("Installed the experimental X-Files engine sources.")
+    shutil.copytree(source, destination, ignore=shutil.ignore_patterns("target"))
+    print("Installed experimental database reader. The game is not playable yet.")
 
 if __name__ == "__main__":
     main()
