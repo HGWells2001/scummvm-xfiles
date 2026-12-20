@@ -30,6 +30,8 @@ const ARREST_HOTSPOT: u32 = 600;
 const BATHROOM_MIRROR_VIEW: u32 = 0xfa4;
 const BATHROOM_MIRROR_MOVIE: u32 = 0x108d;
 const SUICIDE_HOTSPOT: u32 = 100;
+const GAME_OVER_DARKEN_MS: u32 = 600;
+const GAME_OVER_MIN_MS: u32 = 850;
 const WAREHOUSE_WIDE: u32 = 0x5bbe;
 const WAREHOUSE_BINOCULARS: u32 = 0x11432;
 const BINOCULAR_BACKGROUNDS: [u32; 4] = [0x1ec6, 0x11436, 0x11438, 0x118ea];
@@ -123,6 +125,16 @@ fn click_frozen_note(s: &mut Session<'_>, x: i32, y: i32) -> bool {
     false
 }
 
+fn farewell_note_visible(s: &Session<'_>) -> bool {
+    s.r.frozen && s.r.w.layouts().iter().any(|(id, _)| s.r.w.h.exe.suicide_note_layouts.contains(id))
+}
+
+struct GameOverFade {
+    elapsed: u32,
+    duration: u32,
+    stall: Option<u64>,
+}
+
 // A successful hotspot 600 hit freezes the world before posting this movie.
 // Its picture and sound need a clock independent of the frozen scene.
 struct ArrestMovie {
@@ -160,6 +172,8 @@ pub struct Bridge {
     movie_shot_at: Option<u64>,
     camera: camera::Camera,
     restored_hotspots: movie_hotspots::RestoredHotspots,
+    last_frame: Vec<u8>,
+    game_over_fade: Option<GameOverFade>,
 }
 
 impl Drop for Bridge {
@@ -180,6 +194,8 @@ impl Bridge {
         self.movie_shot_at = None;
         self.camera = camera::Camera::default();
         self.restored_hotspots = movie_hotspots::RestoredHotspots::default();
+        self.last_frame.clear();
+        self.game_over_fade = None;
         let overlay = self.session.as_ref().is_some_and(|s| s.overlay);
         let captions = self.session.as_ref().map(|s| s.r.w.closed_captioning());
         let prefs = self.session.as_ref().map(|s| s.host_prefs.clone());
@@ -223,12 +239,38 @@ impl Bridge {
 
     fn step(&mut self, dt: u32) -> Result<(), String> {
         let s = self.session.as_mut().ok_or("Session unavailable")?;
-        let previous_plays = s.r.plays.len();
+        let mut dt = dt.min(250);
+        if let Some(fade) = self.game_over_fade.as_mut() {
+            fade.elapsed += dt;
+            if fade.elapsed < fade.duration && !s.r.frozen {
+                // Keep the ending player at its first frame and sample.
+                return Ok(());
+            }
+            if fade.elapsed >= fade.duration {
+                if !s.r.frozen && s.r.stall_until == fade.stall {
+                    s.r.stall_until = None;
+                }
+                self.game_over_fade = None;
+                dt = 0;
+            }
+        }
         let previous_log = s.r.log.len();
         let previous_media = s.r.media_log.len();
+        let previous_stall = s.r.stall_until;
+        let had_note = farewell_note_visible(s);
         let previous_exposures = s.r.w.pc.camera;
         let previous_album = photo_export::AlbumBefore::capture(s);
-        s.tick(dt.min(250) as u64);
+        s.tick(u64::from(dt));
+        let ending_movie_started = s.r.media_log.iter().skip(previous_media)
+            .any(|&(_, asset, state)| state == 1 && matches!(asset, ARREST_MOVIE | DISMISSAL_MOVIE));
+        if ending_movie_started || (!had_note && farewell_note_visible(s)) {
+            // Count the authored FadeToBlack wait as part of this transition.
+            let stall = s.r.stall_until.filter(|&until| Some(until) != previous_stall);
+            let duration = stall.map_or(GAME_OVER_MIN_MS, |until| {
+                (until.saturating_sub(s.now) as u32).max(GAME_OVER_MIN_MS)
+            });
+            self.game_over_fade = Some(GameOverFade { elapsed: 0, duration, stall });
+        }
         if let Some(notice) = previous_album.and_then(|album| album.export(s, &self.saves)) {
             self.notice = Some(notice);
         }
@@ -267,7 +309,7 @@ impl Bridge {
                 // Hold the last frame while the world remains frozen.
                 s.preview = Some((ARREST_MOVIE, s.now.saturating_sub(movie.duration - 1)));
             }
-        } else if s.r.plays.iter().skip(previous_plays).any(|play| play.1 == ARREST_MOVIE) {
+        } else if self.game_over_fade.is_none() && s.r.started().contains(&ARREST_MOVIE) {
             let duration = s.duration(ARREST_MOVIE).max(1);
             s.play_preview(ARREST_MOVIE);
             self.arrest_movie = Some(ArrestMovie { started_at: s.now, duration, finished: false });
@@ -375,7 +417,7 @@ fn validate_database(h: Hdb) -> Result<Hdb, String> {
 
 #[no_mangle]
 pub unsafe extern "C" fn xfs_can_save(b: *const Bridge) -> i32 {
-    b.as_ref().and_then(|b| b.session.as_ref()).map_or(0, |s| {
+    b.as_ref().filter(|b| b.game_over_fade.is_none()).and_then(|b| b.session.as_ref()).map_or(0, |s| {
         i32::from(s.r.game_running && s.r.w.view.is_some() && !s.intro_playing()
             && !s.r.frozen && !s.r.rewind_box && !s.r.game_paused() && s.alt.msgbox.is_none()
             && s.r.video_playing().is_none() && s.r.pending() == 0)
@@ -432,7 +474,7 @@ pub unsafe extern "C" fn xfs_create(data: *const c_char, saves: *const c_char, s
         prepare::audio_cache(&data,&saves,&original)?;
         let audio_ms=audio_started.elapsed().as_millis();
         let title = Box::into_raw(title); let base = Box::into_raw(base);
-        let mut b = Box::new(Bridge { session:None,title,base,current:base,data,saves,mix:Default::default(),hospital_audio:Default::default(),quit:false,error:String::new(),notice:None,arrest_movie:None,frozen_shot_at:None,movie_shot_at:None,camera:Default::default(),restored_hotspots:Default::default() });
+        let mut b = Box::new(Bridge { session:None,title,base,current:base,data,saves,mix:Default::default(),hospital_audio:Default::default(),quit:false,error:String::new(),notice:None,arrest_movie:None,frozen_shot_at:None,movie_shot_at:None,camera:Default::default(),restored_hotspots:Default::default(),last_frame:Vec::new(),game_over_fade:None });
         b.restart(None, match start { 1 => Start::Menu, 2 => Start::NewGame, _ => Start::Intro });
         eprintln!("XFILES startup: audio={audio_ms}ms, total={}ms",started.elapsed().as_millis());
         Ok(b)
@@ -459,6 +501,9 @@ pub unsafe extern "C" fn xfs_tick(b: *mut Bridge, dt: u32) -> i32 { call(b,|b| b
 #[no_mangle]
 pub unsafe extern "C" fn xfs_pointer(b: *mut Bridge, kind: u32, x: i32, y: i32) -> i32 {
     call(b,|b| {
+        if b.game_over_fade.is_some() && kind != 0 {
+            return Ok(());
+        }
         let s=b.session.as_mut().ok_or("Session unavailable")?;
         let point=(x>=0 && x<640 && y>=0 && y<480).then_some((x,y));
         match kind {
@@ -624,6 +669,9 @@ pub unsafe extern "C" fn xfs_key(b: *mut Bridge, code: u32, modifiers: u32) -> i
                 b.step(0)?;
                 if b.quit { return Ok(()); }
             }
+            if b.game_over_fade.is_some() {
+                return Ok(());
+            }
             let s = b.session.as_mut().ok_or("Session unavailable")?;
             if scroll_computer_page(s, code) {
                 return Ok(());
@@ -649,6 +697,18 @@ pub unsafe extern "C" fn xfs_key(b: *mut Bridge, code: u32, modifiers: u32) -> i
 pub unsafe extern "C" fn xfs_frame(b: *mut Bridge, out: *mut u8, length: usize) -> i32 {
     if out.is_null() || length!=PIXELS {return -1;}
     call(b,|b| {
+        if let Some(fade) = b.game_over_fade.as_ref() {
+            let dst = std::slice::from_raw_parts_mut(out, PIXELS);
+            let light = GAME_OVER_DARKEN_MS.saturating_sub(fade.elapsed);
+            if light == 0 || b.last_frame.len() != PIXELS {
+                dst.fill(0);
+            } else {
+                for (pixel, &source) in dst.iter_mut().zip(&b.last_frame) {
+                    *pixel = (u32::from(source) * light / GAME_OVER_DARKEN_MS) as u8;
+                }
+            }
+            return Ok(());
+        }
         let s = b.session.as_mut().ok_or("Session unavailable")?;
         let preview = s.preview;
         let binoculars = binoculars_held(s);
@@ -677,7 +737,9 @@ pub unsafe extern "C" fn xfs_frame(b: *mut Bridge, out: *mut u8, length: usize) 
                 draw_binocular_mask(&mut frame, (x, y), mask);
             }
         }
-        std::ptr::copy_nonoverlapping(frame.as_ptr(),out,PIXELS);Ok(())
+        std::ptr::copy_nonoverlapping(frame.as_ptr(),out,PIXELS);
+        b.last_frame = frame;
+        Ok(())
     })
 }
 #[no_mangle]
@@ -719,6 +781,9 @@ pub unsafe extern "C" fn xfs_mix(b: *mut Bridge, out: *mut i16, samples: usize) 
                 cues.extend(reaction_cue(s, ARREST_MOVIE, s.now.saturating_sub(movie.started_at)));
             }
         }
+        if b.game_over_fade.is_some() {
+            cues.retain(|cue| !matches!(cue.asset, ARREST_MOVIE | DISMISSAL_MOVIE));
+        }
         b.mix.volume=host::volume(s);b.mix.sync(&cues);
         b.mix.fill(std::slice::from_raw_parts_mut(out,samples));Ok(())
     })
@@ -745,7 +810,10 @@ pub unsafe fn menu_ready(b:*const Bridge)->bool{
 }
 #[no_mangle]
 pub unsafe extern "C" fn xfs_cursor_shown(b: *const Bridge) -> i32 {
-    catch_unwind(AssertUnwindSafe(||b.as_ref().and_then(|b|b.session.as_ref()).map_or(0,|s|i32::from(host::game_cursor_shown(s))))).unwrap_or(0)
+    catch_unwind(AssertUnwindSafe(|| {
+        b.as_ref().map_or(0, |b| i32::from(b.game_over_fade.is_some()
+            || b.session.as_ref().is_some_and(host::game_cursor_shown)))
+    })).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -787,6 +855,43 @@ mod tests {
         assert!(s.r.plays.iter().any(|play| play.1 == ending), "ending {ending:#x} never played");
         assert!(s.r.menu_open || s.r.rewind_box, "ending {ending:#x} never resolved");
         assert_eq!(unsafe { xfs_can_save(bridge) }, 0);
+    }
+
+    fn game_over_frame(bridge: &mut Bridge) -> Vec<u8> {
+        let mut frame = vec![0; PIXELS];
+        assert_eq!(unsafe { xfs_frame(bridge, frame.as_mut_ptr(), frame.len()) }, 0);
+        frame
+    }
+
+    fn check_game_over_fade(bridge: &mut Bridge, scene: &[u8], ending: Option<u32>) {
+        for _ in 0..60 {
+            bridge.step(50).unwrap();
+            if bridge.game_over_fade.is_some() {
+                break;
+            }
+        }
+        assert!(bridge.game_over_fade.is_some(), "missing game-over fade");
+        assert!(scene.iter().any(|&pixel| pixel > 20), "the preceding scene should be visible");
+        assert!(game_over_frame(bridge) == scene, "fade should start on the preceding frame");
+        bridge.step(150).unwrap();
+        bridge.step(150).unwrap();
+        let dimmed = game_over_frame(bridge);
+        assert!(dimmed.iter().zip(scene).all(|(&dim, &original)| dim == original / 2));
+        bridge.step(150).unwrap();
+        bridge.step(150).unwrap();
+        assert!(game_over_frame(bridge).iter().all(|&pixel| pixel == 0));
+        for _ in 0..12 {
+            if bridge.game_over_fade.is_none() {
+                break;
+            }
+            bridge.step(150).unwrap();
+        }
+        assert!(bridge.game_over_fade.is_none(), "game-over fade never finished");
+        if let Some(asset) = ending {
+            let s = bridge.session.as_ref().unwrap();
+            assert_eq!(s.picture_head(), Some((asset, 0)));
+        }
+        assert!(game_over_frame(bridge).iter().any(|&pixel| pixel > 20));
     }
 
     #[test]
@@ -1195,12 +1300,13 @@ mod tests {
             assert_eq!(s.r.w.view, Some(BATHROOM_MIRROR_VIEW));
             assert_eq!(s.r.background, Some(BATHROOM_MIRROR_MOVIE));
             s.r.w.dev.held = Some(7);
+            let scene = game_over_frame(bridge);
             unsafe {
                 assert_eq!(xfs_pointer(bridge, 0, 320, 190), 0);
                 assert_eq!(xfs_pointer(bridge, 1, 320, 190), 0);
                 assert_eq!(xfs_pointer(bridge, 2, 320, 190), 0);
             }
-            bridge.step(16).unwrap();
+            check_game_over_fade(bridge, &scene, None);
             let s = bridge.session.as_ref().unwrap();
             assert!(s.r.frozen, "shooting the reflection should end the game");
             let (note, _) = s.r.w.layouts().iter().find(|(id, _)| {
@@ -1234,6 +1340,9 @@ mod tests {
                 s.r.w.out.push(Out::Freeze { hotspot: 500 });
                 s.r.viewer_show_layout(layout);
                 bridge.step(16).unwrap();
+                for _ in 0..4 {
+                    bridge.step(250).unwrap();
+                }
                 let s = bridge.session.as_ref().unwrap();
                 assert!(s.r.frozen);
                 let button = s.r.clickables().into_iter().find(|item| item.owner == owner).unwrap();
@@ -1329,7 +1438,10 @@ mod tests {
             assert!(s.lib.movie_hotspots(&clip.name).is_empty());
             // Exercise an ordinary cutscene with the field-office location and no scripted target.
             s.r.background = Some(movie);
+            bridge.step(16).unwrap();
+            let scene = game_over_frame(bridge);
             unsafe { assert_eq!(xfs_pointer(bridge, 1, 320, 200), 0); }
+            check_game_over_fade(bridge, &scene, Some(ARREST_MOVIE));
             wait_for_game_over(bridge, ARREST_MOVIE);
             let s = bridge.session.as_ref().unwrap();
             assert!(!s.r.plays.iter().any(|play| play.1 == DISMISSAL_MOVIE));
@@ -1338,8 +1450,12 @@ mod tests {
             s.reload_core(s.r.w.gam);
             s.r.w.location = Some(0x12f);
             s.r.w.dev.held = Some(7);
+            s.r.background = Some(0x1ec7); // A still leaves the room's gun action active.
             assert_eq!(s.r.hit(320, 200).map(|target| target.owner), Some(GUN_OWNER));
+            bridge.step(16).unwrap();
+            let scene = game_over_frame(bridge);
             unsafe { assert_eq!(xfs_pointer(bridge, 1, 320, 200), 0); }
+            check_game_over_fade(bridge, &scene, Some(DISMISSAL_MOVIE));
             wait_for_game_over(bridge, DISMISSAL_MOVIE);
         });
     }
